@@ -1,0 +1,1043 @@
+--[[
+    PowerHub v10 — 99 Nights in the Forest
+    Based on REAL diagnostic data (Place: 126509999114328)
+    UI: Rayfield Interface Suite
+]]
+
+-- SCRIPT4L custom mobile UI (no external UI library required)
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local StarterGui = game:GetService("StarterGui")
+
+local LP = Players.LocalPlayer
+local Char = LP.Character or LP.CharacterAdded:Wait()
+local HRP = Char:WaitForChild("HumanoidRootPart")
+local Hum = Char:WaitForChild("Humanoid")
+
+LP.CharacterAdded:Connect(function(c)
+    Char = c; HRP = c:WaitForChild("HumanoidRootPart"); Hum = c:WaitForChild("Humanoid")
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- REMOTE SHORTCUTS (from real diagnostic)
+-- ═══════════════════════════════════════════════════════════
+local RE = RS:WaitForChild("RemoteEvents")
+
+local function fire(name, ...)
+    local r = RE:FindFirstChild(name)
+    if r and r:IsA("RemoteEvent") then r:FireServer(...) end
+end
+
+local function invoke(name, ...)
+    local r = RE:FindFirstChild(name)
+    if r and r:IsA("RemoteFunction") then return r:InvokeServer(...) end
+end
+
+-- ═══════════════════════════════════════════════════════════
+-- STATE & SETTINGS
+-- ═══════════════════════════════════════════════════════════
+local State = {
+    AutoCampfire = false, AutoCook = false, AutoCrockpot = false,
+    AutoChop = false, AutoGold = false, AutoCraft = false,
+    AutoStronghold = false, KillAura = false, AntiAFK = false,
+    Fly = false, NoClip = false, GodMode = false, ESP = false,
+    ESP_Players = false, ESP_Enemies = false, ESP_Friendlies = false,
+    ESP_Gold = false, ESP_Items = false, ESP_Kids = false, ESP_Distance = true,
+}
+
+local Settings = {
+    ChopRange = 15, KillAuraRange = 20, FlySpeed = 50,
+    GoldRange = 100, StrongholdRange = 100, AntiAFKInterval = 120,
+}
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO CAMPFIRE — RequestBurnItem (real remote)
+-- ═══════════════════════════════════════════════════════════
+local FuelPatterns = {"Log", "Coal", "Fuel Canister", "Oil Barrel", "Biofuel",
+    "Wood", "Stick", "Branch", "Plank", "Charcoal", "Paper", "Pumpkin"}
+
+local function isFuel(name)
+    local n = name:lower()
+    for _, f in pairs(FuelPatterns) do
+        if n:find(f:lower()) then return true end
+    end
+    return false
+end
+
+task.spawn(function()
+    while true do
+        if State.AutoCampfire then
+            pcall(function()
+                for _, item in pairs(workspace:GetDescendants()) do
+                    if not State.AutoCampfire then break end
+                    if item:IsA("Model") and item:FindFirstChildWhichIsA("BasePart") then
+                        if isFuel(item.Name) then
+                            local d = (item:GetPivot().Position - HRP.Position).Magnitude
+                            if d < 60 then
+                                -- Real remote: RequestBurnItem
+                                fire("RequestBurnItem", item)
+                                task.wait(0.3)
+                                -- Also try drag+throw as backup
+                                fire("RequestStartDraggingItem", item)
+                                task.wait(0.3)
+                                fire("RequestThrowItem", Vector3.new(0, 2, 0)) -- MainFire position
+                                task.wait(0.5)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(1)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO COOK — RequestCookItem (real remote)
+-- ═══════════════════════════════════════════════════════════
+local CookPatterns = {"Raw Morsel", "Morsel", "Raw Steak", "Steak",
+    "Raw Fish", "Fish", "Raw Monster Meat", "Monster Meat",
+    "Raw Kelp", "Kelp", "Berry", "Carrot", "Mushroom", "Egg",
+    "Frog Leg", "Bunny Leg", "Wolf Leg", "Cactus Fruit"}
+
+local function isCookable(name)
+    local n = name:lower()
+    for _, c in pairs(CookPatterns) do
+        if n:find(c:lower()) then return true end
+    end
+    return false
+end
+
+task.spawn(function()
+    while true do
+        if State.AutoCook then
+            pcall(function()
+                local firePos = Vector3.new(0, 4, 0) -- MainFire @ [0,2,0]
+                for _, item in pairs(workspace:GetDescendants()) do
+                    if not State.AutoCook then break end
+                    if item:IsA("Model") and item:FindFirstChildWhichIsA("BasePart") then
+                        if isCookable(item.Name) then
+                            local d = (item:GetPivot().Position - HRP.Position).Magnitude
+                            if d < 60 then
+                                -- Teleport food near fire
+                                pcall(function()
+                                    item:SetPrimaryPartCFrame(CFrame.new(firePos))
+                                end)
+                                task.wait(0.3)
+                                fire("RequestCookItem", item)
+                                task.wait(0.5)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(1)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO CROCKPOT — RequestCrockpotItem (RemoteFunction!)
+-- ═══════════════════════════════════════════════════════════
+local CrockpotItems = {"Morsel", "Steak", "Monster Meat", "Fish", "Kelp",
+    "Berry", "Carrot", "Mushroom", "Egg", "Frog Leg", "Bunny Leg", "Wolf Leg"}
+
+task.spawn(function()
+    while true do
+        if State.AutoCrockpot then
+            pcall(function()
+                local cp = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Campground")
+                    and workspace.Map.Campground:FindFirstChild("Scrapper")
+                -- Search broader for crockpot
+                if not cp then
+                    for _, v in pairs(workspace:GetDescendants()) do
+                        if v:IsA("Model") and v.Name:lower():find("crock") then cp = v; break end
+                    end
+                end
+                if not cp then return end
+
+                for _, item in pairs(workspace:GetDescendants()) do
+                    if not State.AutoCrockpot then break end
+                    if item:IsA("Model") and item:FindFirstChildWhichIsA("BasePart") then
+                        for _, ing in pairs(CrockpotItems) do
+                            if item.Name:lower():find(ing:lower()) then
+                                local d = (item:GetPivot().Position - HRP.Position).Magnitude
+                                if d < 60 then
+                                    -- RemoteFunction!
+                                    invoke("RequestCrockpotItem", cp, item)
+                                    task.wait(0.5)
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(1.5)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO CHOP — RequestDestroyFoliage (real remote, NO teleport)
+-- ═══════════════════════════════════════════════════════════
+local TreeNames = {"Small Tree", "TreeBig2", "TreeBig3", "Bush", "Stump",
+    "Log Pile", "Dead Tree", "Brightwood", "Sapling"}
+
+local function isTree(name)
+    local n = name:lower()
+    for _, t in pairs(TreeNames) do
+        if n:find(t:lower()) then return true end
+    end
+    return false
+end
+
+task.spawn(function()
+    while true do
+        if State.AutoChop then
+            pcall(function()
+                for _, obj in pairs(workspace:GetDescendants()) do
+                    if not State.AutoChop then break end
+                    if obj:IsA("Model") and obj:FindFirstChildWhichIsA("BasePart") then
+                        if isTree(obj.Name) then
+                            local d = (obj:GetPivot().Position - HRP.Position).Magnitude
+                            if d <= Settings.ChopRange then
+                                -- Real remote: RequestDestroyFoliage (RemoteFunction)
+                                invoke("RequestDestroyFoliage", obj)
+                                task.wait(0.4)
+                                -- Also try ToolDamageObject as backup
+                                invoke("ToolDamageObject", obj)
+                                task.wait(0.3)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO COLLECT GOLD — RequestCollectCoints (typo in game!)
+-- ═══════════════════════════════════════════════════════════
+task.spawn(function()
+    while true do
+        if State.AutoGold then
+            pcall(function()
+                for _, item in pairs(workspace:GetDescendants()) do
+                    if not State.AutoGold then break end
+                    if item:IsA("Model") then
+                        local n = item.Name:lower()
+                        if n:find("coin") or n:find("diamond") or n:find("gold") or n:find("gem") then
+                            local root = item:FindFirstChildWhichIsA("BasePart")
+                            if root then
+                                local d = (root.Position - HRP.Position).Magnitude
+                                if d < Settings.GoldRange then
+                                    -- Real remote: RequestCollectCoints (note typo!)
+                                    invoke("RequestCollectCoints", item)
+                                    task.wait(0.2)
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO CRAFT — CraftItem (RemoteFunction, real)
+-- ═══════════════════════════════════════════════════════════
+local CraftRecipes = {"Axe", "Iron Axe", "Gold Axe", "Torch", "Flashlight",
+    "Bandage", "Medkit", "Armor", "Iron Armor", "Spear", "Iron Spear",
+    "Arrow", "Fire Arrow", "Stone Wall", "Wood Wall", "Wooden Chair",
+    "Wooden Table", "Sapling"}
+
+task.spawn(function()
+    while true do
+        if State.AutoCraft then
+            pcall(function()
+                -- Find CraftingBench
+                for _, v in pairs(workspace:GetDescendants()) do
+                    if not State.AutoCraft then break end
+                    if v:IsA("Model") and v.Name:lower():find("crafting") then
+                        local d = (v:GetPivot().Position - HRP.Position).Magnitude
+                        if d < 30 then
+                            for _, recipe in pairs(CraftRecipes) do
+                                invoke("CraftItem", recipe)
+                                task.wait(0.2)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(3)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- AUTO STRONGHOLD — RequestTeleport (RemoteFunction)
+-- ═══════════════════════════════════════════════════════════
+task.spawn(function()
+    while true do
+        if State.AutoStronghold then
+            pcall(function()
+                for _, obj in pairs(workspace:GetDescendants()) do
+                    if not State.AutoStronghold then break end
+                    if obj:IsA("Model") and (obj.Name:lower():find("stronghold") or obj.Name:lower():find("raid") or obj.Name:lower():find("boss")) then
+                        local d = (obj:GetPivot().Position - HRP.Position).Magnitude
+                        if d > Settings.StrongholdRange then
+                            invoke("RequestTeleport", obj:GetPivot().Position)
+                            task.wait(2)
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(1)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- KILL AURA — ProjectileDamageEnemy / ToolDamageObject
+-- ═══════════════════════════════════════════════════════════
+local Hostiles = {"wolf", "bear", "deer", "mammoth", "fox", "polar", "alpha",
+    "entity", "hostile", "monster", "spider", "snake", "bat", "zombie", "cultist"}
+
+task.spawn(function()
+    while true do
+        if State.KillAura then
+            pcall(function()
+                for _, e in pairs(workspace:GetDescendants()) do
+                    if not State.KillAura then break end
+                    if e:IsA("Model") and e:FindFirstChildWhichIsA("Humanoid") then
+                        local hum = e:FindFirstChildWhichIsA("Humanoid")
+                        local root = e:FindFirstChild("HumanoidRootPart") or e:FindFirstChildWhichIsA("BasePart")
+                        if hum and hum.Health > 0 and root then
+                            local n = e.Name:lower()
+                            for _, h in pairs(Hostiles) do
+                                if n:find(h) and (root.Position - HRP.Position).Magnitude < Settings.KillAuraRange then
+                                    -- Try multiple damage methods
+                                    invoke("ToolDamageObject", e)
+                                    invoke("ProjectileDamageEnemy", e, root.Position)
+                                    invoke("RequestDissolveEnemy", e)
+                                    fire("ClientTriggerNPCAttack", e)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        task.wait(0.3)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- ANTI AFK — RequestBroadcastPing
+-- ═══════════════════════════════════════════════════════════
+task.spawn(function()
+    while true do
+        if State.AntiAFK then
+            pcall(function()
+                local VU = game:GetService("VirtualUser")
+                VU:CaptureController()
+                VU:ClickButton2(Vector2.new())
+            end)
+            fire("RequestBroadcastPing")
+        end
+        task.wait(Settings.AntiAFKInterval)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- GOD MODE — HealthChanged hook
+-- ═══════════════════════════════════════════════════════════
+local godModeConn = nil
+
+local function enableGodMode()
+    if godModeConn then pcall(function() godModeConn:Disconnect() end) end
+    godModeConn = Hum.HealthChanged:Connect(function()
+        if State.GodMode and Hum.Health < Hum.MaxHealth then
+            Hum.Health = Hum.MaxHealth
+        end
+    end)
+    pcall(function() Hum.Health = Hum.MaxHealth end)
+end
+
+local function disableGodMode()
+    if godModeConn then pcall(function() godModeConn:Disconnect() end); godModeConn = nil end
+end
+
+LP.CharacterAdded:Connect(function()
+    if State.GodMode then task.wait(1); enableGodMode() end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- FLY
+-- ═══════════════════════════════════════════════════════════
+local flyBV, flyBG
+RunService.Heartbeat:Connect(function()
+    if State.Fly then
+        if not flyBV then
+            flyBV = Instance.new("BodyVelocity"); flyBV.MaxForce = Vector3.new(math.huge,math.huge,math.huge); flyBV.Parent = HRP
+        end
+        if not flyBG then
+            flyBG = Instance.new("BodyGyro"); flyBG.MaxTorque = Vector3.new(math.huge,math.huge,math.huge); flyBG.P = 9e4; flyBG.Parent = HRP
+        end
+        local cam = workspace.CurrentCamera.CFrame
+        local dir = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0,1,0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0,1,0) end
+        flyBV.Velocity = dir * Settings.FlySpeed
+        flyBG.CFrame = cam
+    else
+        if flyBV then flyBV:Destroy(); flyBV = nil end
+        if flyBG then flyBG:Destroy(); flyBG = nil end
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- NOCLIP
+-- ═══════════════════════════════════════════════════════════
+RunService.Stepped:Connect(function()
+    if State.NoClip and Char then
+        for _, p in pairs(Char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- ESP — optimized single-scan
+-- ═══════════════════════════════════════════════════════════
+local espObjs = {}
+local ESP_RANGE = 200
+local KidNames = {"dino", "squid", "kraken", "koala"}
+
+local function clearAllESP()
+    for _, bb in pairs(espObjs) do pcall(function() if bb and bb.Parent then bb:Destroy() end end) end
+    espObjs = {}
+end
+
+local function cleanStale()
+    for obj, bb in pairs(espObjs) do
+        if not obj or not obj.Parent then pcall(function() if bb and bb.Parent then bb:Destroy() end end); espObjs[obj] = nil end
+    end
+end
+
+local function hpColor(pct)
+    if pct > 0.5 then return Color3.fromRGB(0,255,80)
+    elseif pct > 0.25 then return Color3.fromRGB(255,200,0)
+    else return Color3.fromRGB(255,50,30) end
+end
+
+local function distStr(a, b)
+    if not a or not b then return "" end
+    return string.format("[%.0fm]", (a - b).Magnitude)
+end
+
+local function mkBB(part, col, lines)
+    if not part then return end
+    if espObjs[part] then pcall(function() espObjs[part]:Destroy() end); espObjs[part] = nil end
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "PH_ESP"; bb.Size = UDim2.new(0,220,0,#lines*16+8); bb.StudsOffset = Vector3.new(0,3,0)
+    bb.AlwaysOnTop = true; bb.LightInfluence = 0; bb.Adornee = part
+    for i, l in ipairs(lines) do
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1,-8,0,16); lbl.Position = UDim2.new(0,4,0,(i-1)*16+4)
+        lbl.BackgroundTransparency = 1; lbl.TextColor3 = l.Color or col
+        lbl.TextStrokeColor3 = Color3.new(0,0,0); lbl.TextStrokeTransparency = 0.2
+        lbl.TextSize = 12; lbl.Font = Enum.Font.GothamBold
+        lbl.TextXAlignment = l.Align or Enum.TextXAlignment.Left; lbl.Text = l.Text or ""
+        lbl.Parent = bb
+        if l.HPBar then
+            local bg = Instance.new("Frame"); bg.Size = UDim2.new(1,-8,0,4); bg.Position = UDim2.new(0,4,0,(i-1)*16+4+14)
+            bg.BackgroundColor3 = Color3.fromRGB(40,40,40); bg.BorderSizePixel = 0; bg.Parent = bb
+            local fill = Instance.new("Frame"); fill.Size = UDim2.new(l.HPPct or 1,0,1,0)
+            fill.BackgroundColor3 = l.HPColor or col; fill.BorderSizePixel = 0; fill.Parent = bg
+        end
+    end
+    bb.Parent = part; espObjs[part] = bb
+end
+
+task.spawn(function()
+    while true do
+        cleanStale()
+        if State.ESP then
+            pcall(function()
+                local myPos = HRP.Position
+                local active = {}
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj:IsA("Model") and obj:FindFirstChildWhichIsA("Humanoid") then
+                        local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChildWhichIsA("BasePart")
+                        local hum = obj:FindFirstChildWhichIsA("Humanoid")
+                        if root and hum and (root.Position - myPos).Magnitude <= ESP_RANGE then
+                            local n = obj.Name:lower()
+                            local isP, isH = false, false
+                            for _, plr in pairs(Players:GetPlayers()) do
+                                if plr ~= LP and plr.Character and obj == plr.Character then isP = true; break end
+                            end
+                            if not isP then for _, h in pairs(Hostiles) do if n:find(h) then isH = true; break end end end
+                            local hp = math.clamp(hum.Health/hum.MaxHealth,0,1)
+                            local d = State.ESP_Distance and {Text=distStr(myPos,root.Position),Color=Color3.fromRGB(200,200,200),Align=Enum.TextXAlignment.Right} or nil
+                            if State.ESP_Players and isP then
+                                local l = {{Text=obj.Name,Color=Color3.fromRGB(0,255,0)}}
+                                if d then table.insert(l,d) end
+                                table.insert(l,{Text=string.format("HP %d/%d",math.floor(hum.Health),math.floor(hum.MaxHealth)),Color=hpColor(hp),HPBar=true,HPPct=hp,HPColor=hpColor(hp)})
+                                mkBB(root,Color3.fromRGB(0,255,0),l); active[root]=true
+                            elseif State.ESP_Enemies and isH then
+                                local l = {{Text=obj.Name,Color=Color3.fromRGB(255,60,40)}}
+                                if d then table.insert(l,d) end
+                                table.insert(l,{Text=string.format("HP %d/%d",math.floor(hum.Health),math.floor(hum.MaxHealth)),Color=hpColor(hp),HPBar=true,HPPct=hp,HPColor=hpColor(hp)})
+                                mkBB(root,Color3.fromRGB(255,60,40),l); active[root]=true
+                            elseif State.ESP_Friendlies and not isP and not isH then
+                                local l = {{Text=obj.Name,Color=Color3.fromRGB(0,200,255)}}
+                                if d then table.insert(l,d) end
+                                table.insert(l,{Text=string.format("HP %d/%d",math.floor(hum.Health),math.floor(hum.MaxHealth)),Color=hpColor(hp),HPBar=true,HPPct=hp,HPColor=hpColor(hp)})
+                                mkBB(root,Color3.fromRGB(0,200,255),l); active[root]=true
+                            end
+                        end
+                    elseif obj:IsA("Model") and not active[obj] then
+                        local root = obj:FindFirstChildWhichIsA("BasePart")
+                        if root and (root.Position - myPos).Magnitude <= ESP_RANGE then
+                            local n = obj.Name:lower()
+                            if State.ESP_Gold and (n:find("coin") or n:find("diamond") or n:find("gold") or n:find("gem")) then
+                                local l = {{Text=obj.Name,Color=Color3.fromRGB(255,215,0)}}
+                                if State.ESP_Distance then table.insert(l,{Text=distStr(myPos,root.Position),Color=Color3.fromRGB(200,200,200),Align=Enum.TextXAlignment.Right}) end
+                                mkBB(root,Color3.fromRGB(255,215,0),l); active[root]=true
+                            elseif State.ESP_Kids then
+                                for _, kn in pairs(KidNames) do
+                                    if n:find(kn) and (n:find("kid") or n:find("child")) then
+                                        local l = {{Text="🧒 "..obj.Name,Color=Color3.fromRGB(255,150,255)}}
+                                        if State.ESP_Distance then table.insert(l,{Text=distStr(myPos,root.Position),Color=Color3.fromRGB(255,200,255),Align=Enum.TextXAlignment.Right}) end
+                                        mkBB(root,Color3.fromRGB(255,150,255),l); active[root]=true; break
+                                    end
+                                end
+                            elseif State.ESP_Items and not active[root] then
+                                for _, pat in pairs({"carrot","berry","mushroom","morsel","steak","fish","kelp","log","coal","iron","stone","scrap","egg","wood"}) do
+                                    if n:find(pat) then
+                                        local l = {{Text=obj.Name,Color=Color3.fromRGB(180,255,100)}}
+                                        if State.ESP_Distance then table.insert(l,{Text=distStr(myPos,root.Position),Color=Color3.fromRGB(200,220,150),Align=Enum.TextXAlignment.Right}) end
+                                        mkBB(root,Color3.fromRGB(180,255,100),l); active[root]=true; break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                for obj, bb in pairs(espObjs) do
+                    if not active[obj] then pcall(function() if bb and bb.Parent then bb:Destroy() end end); espObjs[obj]=nil end
+                end
+            end)
+        else clearAllESP() end
+        task.wait(1)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════════
+-- SCRIPT4L MOBILE UI — curved panel + banner
+-- Original feature loops, remotes, states, and settings above are retained.
+-- ═══════════════════════════════════════════════════════════
+
+local TweenService = game:GetService("TweenService")
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+local oldGui = PlayerGui:FindFirstChild("SCRIPT4L_Mobile")
+if oldGui then oldGui:Destroy() end
+
+local C = {
+    BG = Color3.fromRGB(8, 8, 13),
+    PANEL = Color3.fromRGB(15, 13, 23),
+    CARD = Color3.fromRGB(25, 22, 35),
+    CARD2 = Color3.fromRGB(32, 27, 44),
+    RED = Color3.fromRGB(255, 35, 75),
+    PURPLE = Color3.fromRGB(165, 55, 255),
+    BLUE = Color3.fromRGB(65, 145, 255),
+    WHITE = Color3.fromRGB(245, 242, 250),
+    MUTED = Color3.fromRGB(155, 148, 170),
+    GREEN = Color3.fromRGB(65, 225, 150)
+}
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SCRIPT4L_Mobile"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+local function addCorner(obj, px)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, px)
+    c.Parent = obj
+    return c
+end
+
+local function addStroke(obj, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Parent = obj
+    return s
+end
+
+local function addText(parent, text, size, color, font, xAlign)
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.Text = text
+    t.TextColor3 = color or C.WHITE
+    t.TextSize = size or 12
+    t.Font = font or Enum.Font.Gotham
+    t.TextXAlignment = xAlign or Enum.TextXAlignment.Left
+    t.TextYAlignment = Enum.TextYAlignment.Center
+    t.Parent = parent
+    return t
+end
+
+local panel = Instance.new("Frame")
+panel.Name = "MainPanel"
+panel.AnchorPoint = Vector2.new(0.5, 0.5)
+panel.Position = UDim2.fromScale(0.5, 0.5)
+panel.Size = UDim2.fromOffset(270, 390)
+panel.BackgroundColor3 = C.PANEL
+panel.BorderSizePixel = 0
+panel.ClipsDescendants = true
+panel.Parent = gui
+addCorner(panel, 19)
+addStroke(panel, C.PURPLE, 1.25, 0.12)
+
+local panelGradient = Instance.new("UIGradient")
+panelGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 13, 27)),
+    ColorSequenceKeypoint.new(0.55, C.PANEL),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 12, 22))
+})
+panelGradient.Rotation = 35
+panelGradient.Parent = panel
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MinSize = Vector2.new(235, 330)
+sizeConstraint.MaxSize = Vector2.new(310, 455)
+sizeConstraint.Parent = panel
+
+local scale = Instance.new("UIScale")
+scale.Parent = panel
+
+local function updateScale()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local vp = camera.ViewportSize
+    local fitX = (vp.X - 24) / 270
+    local fitY = (vp.Y - 42) / 390
+    scale.Scale = math.clamp(math.min(1, fitX, fitY), 0.78, 1)
+end
+updateScale()
+if workspace.CurrentCamera then
+    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+end
+
+-- Banner header
+local banner = Instance.new("ImageLabel")
+banner.Name = "Banner"
+banner.Size = UDim2.new(1, 0, 0, 82)
+banner.Position = UDim2.fromOffset(0, 0)
+banner.BackgroundColor3 = C.BG
+banner.BorderSizePixel = 0
+banner.Image = "rbxassetid://99011029740128"
+banner.ImageTransparency = 0.08
+banner.ScaleType = Enum.ScaleType.Crop
+banner.Parent = panel
+
+local bannerShade = Instance.new("Frame")
+bannerShade.Size = UDim2.fromScale(1, 1)
+bannerShade.BackgroundColor3 = C.BG
+bannerShade.BackgroundTransparency = 0.28
+bannerShade.BorderSizePixel = 0
+bannerShade.Parent = banner
+local shadeGradient = Instance.new("UIGradient")
+shadeGradient.Rotation = 90
+shadeGradient.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.58),
+    NumberSequenceKeypoint.new(1, 0.08)
+})
+shadeGradient.Parent = bannerShade
+
+local title = addText(banner, "SCRIPT4L", 21, C.WHITE, Enum.Font.GothamBlack)
+title.Position = UDim2.fromOffset(13, 28)
+title.Size = UDim2.new(1, -65, 0, 27)
+title.TextStrokeTransparency = 0.55
+title.TextStrokeColor3 = C.RED
+
+local subtitle = addText(banner, "99 NIGHTS IN THE FOREST  •  MOBILE", 8, Color3.fromRGB(220, 205, 235))
+subtitle.Position = UDim2.fromOffset(14, 54)
+subtitle.Size = UDim2.new(1, -25, 0, 14)
+subtitle.Font = Enum.Font.GothamMedium
+
+local close = Instance.new("TextButton")
+close.Name = "Close"
+close.Size = UDim2.fromOffset(27, 27)
+close.Position = UDim2.new(1, -38, 0, 12)
+close.BackgroundColor3 = Color3.fromRGB(35, 20, 36)
+close.Text = "×"
+close.TextColor3 = C.WHITE
+close.TextSize = 20
+close.Font = Enum.Font.GothamBold
+close.AutoButtonColor = true
+close.Parent = panel
+addCorner(close, 9)
+addStroke(close, C.RED, 1, 0.2)
+
+-- Drag panel from the banner area
+do
+    local dragging = false
+    local dragStart, startPos
+    banner.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = panel.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            panel.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- Floating 4L button to reopen the panel
+local mini = Instance.new("TextButton")
+mini.Name = "SCRIPT4L_Icon"
+mini.Size = UDim2.fromOffset(43, 43)
+mini.Position = UDim2.new(1, -58, 0.55, 0)
+mini.BackgroundColor3 = C.PANEL
+mini.Text = "4L"
+mini.TextColor3 = C.WHITE
+mini.TextSize = 15
+mini.Font = Enum.Font.GothamBlack
+mini.Visible = false
+mini.Parent = gui
+addCorner(mini, 14)
+addStroke(mini, C.RED, 1.5, 0.05)
+
+close.MouseButton1Click:Connect(function()
+    panel.Visible = false
+    mini.Visible = true
+end)
+mini.MouseButton1Click:Connect(function()
+    panel.Visible = true
+    mini.Visible = false
+end)
+
+-- Tab navigation
+local tabBar = Instance.new("Frame")
+tabBar.Position = UDim2.fromOffset(9, 88)
+tabBar.Size = UDim2.new(1, -18, 0, 34)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = panel
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tabLayout.Padding = UDim.new(0, 4)
+tabLayout.Parent = tabBar
+
+local pageHolder = Instance.new("Frame")
+pageHolder.Position = UDim2.fromOffset(9, 130)
+pageHolder.Size = UDim2.new(1, -18, 1, -139)
+pageHolder.BackgroundTransparency = 1
+pageHolder.Parent = panel
+
+local tabs = {}
+local pages = {}
+local activeTab = nil
+
+local function createTab(key, label)
+    local button = Instance.new("TextButton")
+    button.Name = key .. "Tab"
+    button.Size = UDim2.new(0.2, -4, 1, 0)
+    button.BackgroundColor3 = C.CARD
+    button.Text = label
+    button.TextColor3 = C.MUTED
+    button.TextSize = 9
+    button.Font = Enum.Font.GothamBold
+    button.AutoButtonColor = true
+    button.Parent = tabBar
+    addCorner(button, 9)
+
+    local page = Instance.new("ScrollingFrame")
+    page.Name = key .. "Page"
+    page.Size = UDim2.fromScale(1, 1)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 2
+    page.ScrollBarImageColor3 = C.PURPLE
+    page.CanvasSize = UDim2.new()
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.Visible = false
+    page.Parent = pageHolder
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+
+    local padding = Instance.new("UIPadding")
+    padding.PaddingBottom = UDim.new(0, 8)
+    padding.PaddingTop = UDim.new(0, 2)
+    padding.PaddingLeft = UDim.new(0, 1)
+    padding.PaddingRight = UDim.new(0, 3)
+    padding.Parent = page
+
+    tabs[key] = button
+    pages[key] = page
+
+    button.MouseButton1Click:Connect(function()
+        for k, p in pairs(pages) do
+            p.Visible = (k == key)
+            tabs[k].BackgroundColor3 = (k == key) and Color3.fromRGB(54, 27, 63) or C.CARD
+            tabs[k].TextColor3 = (k == key) and C.WHITE or C.MUTED
+        end
+        activeTab = key
+    end)
+    if not activeTab then button:Activate() end
+    return page
+end
+
+local function section(page, text)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, 0, 0, 20)
+    holder.BackgroundTransparency = 1
+    holder.Parent = page
+    local line = Instance.new("Frame")
+    line.Size = UDim2.new(0, 3, 0, 13)
+    line.Position = UDim2.fromOffset(2, 3)
+    line.BackgroundColor3 = C.RED
+    line.BorderSizePixel = 0
+    line.Parent = holder
+    addCorner(line, 3)
+    local label = addText(holder, text, 10, C.PURPLE, Enum.Font.GothamBold)
+    label.Position = UDim2.fromOffset(11, 0)
+    label.Size = UDim2.new(1, -11, 1, 0)
+end
+
+local function toggle(page, labelText, initial, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -2, 0, 37)
+    row.BackgroundColor3 = C.CARD
+    row.BorderSizePixel = 0
+    row.Parent = page
+    addCorner(row, 10)
+
+    local label = addText(row, labelText, 10, C.WHITE, Enum.Font.GothamMedium)
+    label.Position = UDim2.fromOffset(10, 0)
+    label.Size = UDim2.new(1, -62, 1, 0)
+
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.fromOffset(39, 21)
+    button.Position = UDim2.new(1, -48, 0.5, -10)
+    button.BorderSizePixel = 0
+    button.Text = ""
+    button.AutoButtonColor = false
+    button.Parent = row
+    addCorner(button, 11)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(15, 15)
+    knob.Position = UDim2.fromOffset(3, 3)
+    knob.BackgroundColor3 = C.WHITE
+    knob.BorderSizePixel = 0
+    knob.Parent = button
+    addCorner(knob, 8)
+
+    local value = initial == true
+    local function render()
+        button.BackgroundColor3 = value and C.RED or Color3.fromRGB(66, 61, 75)
+        knob.Position = value and UDim2.new(1, -18, 0, 3) or UDim2.fromOffset(3, 3)
+    end
+    render()
+
+    button.MouseButton1Click:Connect(function()
+        value = not value
+        render()
+        if callback then callback(value) end
+    end)
+    if callback then callback(value) end
+end
+
+local function slider(page, labelText, minValue, maxValue, startValue, suffix, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -2, 0, 51)
+    row.BackgroundColor3 = C.CARD
+    row.BorderSizePixel = 0
+    row.Parent = page
+    addCorner(row, 10)
+
+    local label = addText(row, labelText, 10, C.WHITE, Enum.Font.GothamMedium)
+    label.Position = UDim2.fromOffset(10, 4)
+    label.Size = UDim2.new(1, -65, 0, 17)
+
+    local valueLabel = addText(row, tostring(startValue) .. suffix, 9, C.PURPLE, Enum.Font.GothamBold, Enum.TextXAlignment.Right)
+    valueLabel.Position = UDim2.new(1, -59, 0, 4)
+    valueLabel.Size = UDim2.fromOffset(49, 17)
+
+    local track = Instance.new("TextButton")
+    track.Size = UDim2.new(1, -20, 0, 6)
+    track.Position = UDim2.fromOffset(10, 34)
+    track.BackgroundColor3 = Color3.fromRGB(65, 58, 76)
+    track.BorderSizePixel = 0
+    track.Text = ""
+    track.AutoButtonColor = false
+    track.Parent = row
+    addCorner(track, 5)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((startValue - minValue) / (maxValue - minValue), 0, 1, 0)
+    fill.BackgroundColor3 = C.RED
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    addCorner(fill, 5)
+
+    local knob = Instance.new("Frame")
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.Size = UDim2.fromOffset(12, 12)
+    knob.Position = UDim2.new((startValue - minValue) / (maxValue - minValue), 0, 0.5, 0)
+    knob.BackgroundColor3 = C.WHITE
+    knob.BorderSizePixel = 0
+    knob.Parent = track
+    addCorner(knob, 7)
+
+    local value = startValue
+    local function setFromX(x)
+        local width = math.max(track.AbsoluteSize.X, 1)
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        value = math.floor((minValue + (maxValue - minValue) * alpha) + 0.5)
+        local pct = (value - minValue) / (maxValue - minValue)
+        fill.Size = UDim2.new(pct, 0, 1, 0)
+        knob.Position = UDim2.new(pct, 0, 0.5, 0)
+        valueLabel.Text = tostring(value) .. suffix
+        if callback then callback(value) end
+    end
+
+    local sliding = false
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            setFromX(input.Position.X)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(input.Position.X)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = false
+        end
+    end)
+    if callback then callback(startValue) end
+end
+
+-- Build compact mobile pages and preserve the original State/Settings callbacks.
+local camp = createTab("Camp", "CAMP")
+section(camp, "CAMPFIRE")
+toggle(camp, "Auto Campfire", false, function(v) State.AutoCampfire = v end)
+section(camp, "COOKING")
+toggle(camp, "Auto Cook", false, function(v) State.AutoCook = v end)
+toggle(camp, "Auto Crockpot", false, function(v) State.AutoCrockpot = v end)
+
+local combat = createTab("Combat", "COMBAT")
+section(combat, "DEFENSE")
+toggle(combat, "God Mode", false, function(v)
+    State.GodMode = v
+    if v then enableGodMode() else disableGodMode() end
+end)
+section(combat, "OFFENSE")
+toggle(combat, "Kill Aura", false, function(v) State.KillAura = v end)
+slider(combat, "Kill Aura Range", 5, 50, 20, " st", function(v) Settings.KillAuraRange = v end)
+toggle(combat, "Auto Stronghold", false, function(v) State.AutoStronghold = v end)
+
+local farm = createTab("Farm", "FARM")
+section(farm, "CHOP")
+toggle(farm, "Auto Chop Tree", false, function(v) State.AutoChop = v end)
+slider(farm, "Chop Range", 5, 30, 15, " st", function(v) Settings.ChopRange = v end)
+section(farm, "COLLECT")
+toggle(farm, "Auto Collect Coins", false, function(v) State.AutoGold = v end)
+slider(farm, "Coin Range", 10, 200, 100, " st", function(v) Settings.GoldRange = v end)
+section(farm, "CRAFT")
+toggle(farm, "Auto Craft", false, function(v) State.AutoCraft = v end)
+
+local move = createTab("Move", "MOVE")
+toggle(move, "Fly", false, function(v) State.Fly = v end)
+slider(move, "Fly Speed", 10, 200, 50, " s/s", function(v) Settings.FlySpeed = v end)
+toggle(move, "NoClip", false, function(v) State.NoClip = v end)
+toggle(move, "Anti AFK", false, function(v) State.AntiAFK = v end)
+
+local visual = createTab("Visual", "ESP")
+section(visual, "ESP MASTER")
+toggle(visual, "ESP Master", false, function(v) State.ESP = v end)
+section(visual, "CATEGORIES")
+toggle(visual, "Players", false, function(v) State.ESP_Players = v end)
+toggle(visual, "Enemies", false, function(v) State.ESP_Enemies = v end)
+toggle(visual, "Friendlies", false, function(v) State.ESP_Friendlies = v end)
+toggle(visual, "Coins / Gold", false, function(v) State.ESP_Gold = v end)
+toggle(visual, "Items", false, function(v) State.ESP_Items = v end)
+toggle(visual, "Kids", false, function(v) State.ESP_Kids = v end)
+section(visual, "OPTIONS")
+toggle(visual, "Show Distance", true, function(v) State.ESP_Distance = v end)
+
+-- Open first page
+for key, page in pairs(pages) do
+    local selected = (key == "Camp")
+    page.Visible = selected
+    tabs[key].BackgroundColor3 = selected and Color3.fromRGB(54, 27, 63) or C.CARD
+    tabs[key].TextColor3 = selected and C.WHITE or C.MUTED
+end
+activeTab = "Camp"
+
+-- Subtle title glow pulse
+task.spawn(function()
+    while gui.Parent do
+        TweenService:Create(title, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+            TextColor3 = C.RED
+        }):Play()
+        task.wait(1.1)
+        if not gui.Parent then break end
+        TweenService:Create(title, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+            TextColor3 = C.WHITE
+        }):Play()
+        task.wait(1.1)
+    end
+end)
+
+print("SCRIPT4L Mobile loaded — original PowerHub v10 feature logic retained")
